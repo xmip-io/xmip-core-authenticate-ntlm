@@ -29,8 +29,8 @@
 use authenticate::AuthenticateError;
 use md5::{Digest, Md5};
 use ntlm::flags::NEGOTIATE_KEY_EXCH;
-use ntlm::response::hmac_md5;
-use ntlm::{Authenticate, Challenge, ClientChallenge, MIC_LENGTH, MIC_OFFSET};
+use ntlm::response::{mic, session_base_key};
+use ntlm::{Authenticate, Challenge, ClientChallenge};
 use rc4::{KeyInit, Rc4, StreamCipher};
 
 /// The hash of a channel, as a client writes it into its response.
@@ -162,7 +162,7 @@ pub(crate) fn session_key(
     proof: &[u8; 16],
     read: &Authenticate,
 ) -> Result<[u8; 16], AuthenticateError> {
-    let base = hmac_md5(response_key, &[proof]);
+    let base = session_base_key(response_key, proof);
 
     if read.flags & NEGOTIATE_KEY_EXCH == 0 {
         return Ok(base);
@@ -188,17 +188,8 @@ fn verify_mic(
         ));
     };
 
-    let computed = hmac_md5(
-        key,
-        &[
-            negotiate,
-            challenge,
-            &authenticate[..MIC_OFFSET],
-            &[0u8; MIC_LENGTH],
-            &authenticate[MIC_OFFSET + MIC_LENGTH..],
-        ],
-    );
-    if codec::constant_time::equal(&computed, carried) {
+    let computed = mic(key, negotiate, challenge, authenticate);
+    if computed.is_some_and(|computed| codec::constant_time::equal(&computed, carried)) {
         return Ok(());
     }
     Err(AuthenticateError::new(
@@ -206,10 +197,11 @@ fn verify_mic(
     ))
 }
 
-/// RC4, for the one use MS-NLMP has left for it here: opening sixteen bytes
-/// of session key under the sixteen-byte key exchange key. `RustCrypto`'s
+/// RC4, for the one use MS-NLMP has left for it here: sealing sixteen bytes
+/// of session key under the sixteen-byte key exchange key, as the
+/// presenter sends it, and opening them, as the gate reads it. `RustCrypto`'s
 /// `rc4`; not a cipher this estate protects anything with.
-fn rc4(key: &[u8; 16], data: &[u8]) -> Vec<u8> {
+pub(crate) fn rc4(key: &[u8; 16], data: &[u8]) -> Vec<u8> {
     let mut out = data.to_vec();
     Rc4::new_from_slice(key)
         .expect("RC4 takes a sixteen-byte key")
@@ -221,6 +213,8 @@ fn rc4(key: &[u8; 16], data: &[u8]) -> Vec<u8> {
 pub(crate) mod tests {
     use super::*;
 
+    use ntlm::{MIC_LENGTH, MIC_OFFSET};
+
     /// What a client computes and writes at offset 72.
     pub(crate) fn sealed(
         key: &[u8; 16],
@@ -228,8 +222,8 @@ pub(crate) mod tests {
         challenge: &[u8],
         authenticate: &mut [u8],
     ) {
-        let mic = hmac_md5(key, &[negotiate, challenge, authenticate]);
-        authenticate[MIC_OFFSET..MIC_OFFSET + MIC_LENGTH].copy_from_slice(&mic);
+        let sealed = mic(key, negotiate, challenge, authenticate).expect("long enough");
+        authenticate[MIC_OFFSET..MIC_OFFSET + MIC_LENGTH].copy_from_slice(&sealed);
     }
 
     pub(crate) fn encrypted(base: &[u8; 16], random: &[u8; 16]) -> Vec<u8> {

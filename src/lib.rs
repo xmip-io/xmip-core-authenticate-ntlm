@@ -1,9 +1,21 @@
 #![forbid(unsafe_code)]
 
-//! Authenticate by ntlm: verifies the `NTLMv2` response against the stored
-//! hash.
+//! Authenticate by ntlm, both sides: a password Xmip holds, presented as the
+//! `NTLMv2` response to a server's challenge, and a presented response,
+//! verified against the stored hash.
 //!
-//! The first gate read the user out of a type 3 message and presented it as
+//! Outward, [`NtlmPresenter`] presents a Party's `password` identity, or a
+//! Location's own password, in a security token a protocol wraps, SMB's
+//! session setup among them ([`present`]; ADR-0019 clause 3, amendment
+//! 2026-12-04; the owner, 2026-12-04: *Each authentication should be in its
+//! module aka repo*): the NEGOTIATE, then the AUTHENTICATE answering the
+//! server's CHALLENGE, with a MIC where the server says its time, made
+//! otherwise at the time the node's Clock reads. The
+//! response, the session key and the MIC are computed as this gate computes
+//! them again, once, in `xmip-core-library-ntlm`. Until 2026-12-04 the SMB
+//! transport wrote the logon itself, with no MIC and no key exchange.
+//!
+//! Inward, the first gate read the user out of a type 3 message and presented it as
 //! the claim, with the whole message riding as the `ntlm.authenticate` proof.
 //! This gate recomputes what MS-NLMP 3.3.2 says the client computed: from the
 //! NT hash the node holds for the user, `NTOWFv2` is HMAC-MD5 over the
@@ -49,9 +61,11 @@
 
 pub mod account;
 pub mod binding;
+pub mod present;
 
 pub use account::Account;
 pub use binding::{Binding, ChannelBindings, Exchange};
+pub use present::NtlmPresenter;
 
 use authenticate::clock::Clock;
 use authenticate::mechanism;
@@ -318,7 +332,7 @@ mod tests {
     use super::*;
     use crate::binding::tests::{encrypted, sealed};
     use ntlm::flags::{NEGOTIATE_KEY_EXCH, NEGOTIATE_UNICODE};
-    use ntlm::response::{hmac_md5, nt_hash, nt_response};
+    use ntlm::response::{nt_hash, nt_response, session_base_key};
     use ntlm::{Challenge, Negotiate};
 
     const CHALLENGE: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
@@ -470,7 +484,7 @@ mod tests {
             let proof = response::proof(&key, &CHALLENGE, &blob);
             let response = nt_response(&key, &CHALLENGE, &blob);
 
-            let base = hmac_md5(&key, &[&proof]);
+            let base = session_base_key(&key, &proof);
             let random = [0x55u8; 16];
             let mut authenticate = type_3(
                 "alice",

@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository = "https://github.com/xmip-io/xmip-core-authenticate-ntlm"
-description = "Authenticate by ntlm: verifies the NTLMv2 response against the stored hash."
+description = "Authenticate by ntlm, both sides: a password Xmip holds, presented as the NTLMv2 response to a server's challenge, and a presented response, verified against the stored hash."
 publish.workspace = true
 
 [lib]
@@ -12,8 +12,9 @@ path = "src/lib.rs"
 
 [dependencies]
 # A Technology depends on its parent Capability, never the reverse
-# (repository-model.md): authenticate for the trait and Presented, context
-# for Verified, xcore for the mechanism catalog.
+# (repository-model.md): authenticate for the trait and Presented, and the
+# presenter's trait (authenticate::present), context for Verified, xcore for
+# the mechanism catalog and the clock a logon is made at.
 authenticate = { workspace = true }
 # identify for the principal name types: no technology parses a principal
 # name itself (ADR-0054).
@@ -22,14 +23,18 @@ context = { workspace = true }
 xcore = { workspace = true }
 # The MD5 of the channel bindings a response is bound to (MS-NLMP 3.1.5.2.1).
 md-5 = "0.11"
-# MS-NLMP 3.4.5.1's key exchange opens the session key with RC4.
+# MS-NLMP 3.4.5.1's key exchange: the presenter seals the session key with
+# RC4, and the gate opens it.
 rc4 = "0.2"
 # The NTLM message layout: the three messages and the client's blob; and the
-# NTLMv2 response (`ntlm::response`, MS-NLMP 3.3.2), which this gate computes
-# again from the hash it holds, and its tests mint from a known password.
+# NTLMv2 arithmetic (`ntlm::response`, MS-NLMP 3.3.2 and 3.1.5.1.2) — the
+# response, the session base key and the MIC — which the presenter computes
+# and this gate computes again from the hash it holds.
 ntlm = { workspace = true }
 # The estate's encoding primitives: the base 64 RFC 4559 carries the message
-# in, and hex, which an NT hash is copied out of a SAM in.
+# in, hex, which an NT hash is copied out of a SAM in, the random source a
+# logon's client challenge and session key are drawn from, and the FILETIME
+# it is made at.
 codec = { workspace = true }
 
 [lints]
