@@ -1,7 +1,7 @@
 # xmip-core-authenticate-ntlm
 
 Authenticate by ntlm: verifies the `NTLMv2` response against the stored hash. A technology of
-[xmip-core-authenticate](https://github.com/IlleNilsson/xmip-core-authenticate).
+[xmip-core-authenticate](https://github.com/xmip-io/xmip-core-authenticate).
 
 It recomputes the `NTProofStr` of a type 3 message from the NT hash the node
 holds for the user and a server challenge the node issued, and spends the
@@ -36,4 +36,4 @@ presents them itself.
 ## Verification
 
 The included workflow is manual-only and calls the versioned shared workflow at
-`IlleNilsson/.github@v1`.
+`xmip-io/.github@v1`.

@@ -3,7 +3,7 @@ name = "xmip-core-authenticate-ntlm"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository = "https://github.com/IlleNilsson/xmip-core-authenticate-ntlm"
+repository = "https://github.com/xmip-io/xmip-core-authenticate-ntlm"
 description = "Authenticate by ntlm: verifies the NTLMv2 response against the stored hash."
 publish.workspace = true
 
