@@ -54,6 +54,7 @@ pub use account::Account;
 pub use binding::{Binding, ChannelBindings, Exchange};
 
 use authenticate::clock::Clock;
+use authenticate::mechanism;
 use authenticate::{AuthenticateError, Authenticator};
 use context::Verified;
 use context::property;
@@ -63,8 +64,8 @@ use identify::{ServicePrincipalName, UserPrincipalName};
 use ntlm::response::{self, response_key};
 use ntlm::{Authenticate, ClientChallenge};
 use std::sync::Mutex;
+use xcore::Mechanism;
 use xcore::lock::Locked;
-use xcore::{Mechanism, mechanism};
 
 /// How many challenges may be outstanding before the oldest is forgotten.
 const OUTSTANDING: usize = 1024;
