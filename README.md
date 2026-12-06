@@ -1,7 +1,9 @@
 # xmip-core-authenticate-ntlm
 
-Authenticate by ntlm, both sides: a password Xmip holds, presented as the `NTLMv2` response to a server's challenge, and a presented response, verified against the stored hash. A technology of
+Authenticate by NTLM (NT LAN Manager), both sides: a password Xmip holds, presented as the `NTLMv2` response to a server's challenge, and a presented response, verified against the stored hash. A technology of
 [xmip-core-authenticate](https://github.com/xmip-io/xmip-core-authenticate).
+
+`xmip-service` links the presenter, behind `authenticate-ntlm`, which `transport-smb` brings, and not the verifier (open problem 33).
 
 ## Presenting a logon
 
@@ -22,7 +24,7 @@ response over a blob holding the server's target information, made at the
 server's time where it says one and otherwise at the time the node's Clock
 reads, handed in as the node builds the presenter
 (`NtlmPresenter::timed_by`; ADR-0068, amendment 2026-11-15). Where the
-server says its time, the client writes a MIC
+server says its time, the client writes a MIC, the message integrity code,
 over the three messages, says so in the blob, and sends `Z(24)` as its LM
 response; where it says none, no MIC and the `LMv2` response. Where key
 exchange is agreed, a session key is drawn fresh and sent sealed with RC4
@@ -34,8 +36,7 @@ AUTHENTICATE names no workstation, no target service and no channel binding
 The presenter's tests hold it to MS-NLMP 4.2.4's worked example — the
 `LMv2` response, the `NTProofStr` over its `temp`, the sealed session key —
 and to this module's own gate, which proves its response and verifies its
-MIC, and refuses it where a message was changed on the way. Until 2026-12-04
-the SMB transport wrote the logon itself, with no MIC and no key exchange.
+MIC, and refuses it where a message was changed on the way.
 
 ## Verifying a response
 
