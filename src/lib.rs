@@ -93,6 +93,7 @@ pub const LIFETIME: u64 = 36 * 60 * 60;
 /// The ntlm authenticator: the accounts the node holds, the challenges it
 /// has issued and not yet seen answered, and what it holds a proven response
 /// to — its age, and the service the client meant to reach.
+#[derive(Debug)]
 pub struct Verifier {
     accounts: Vec<Account>,
     challenges: Mutex<Vec<[u8; 8]>>,
@@ -396,7 +397,7 @@ mod tests {
 
     fn verifier() -> Verifier {
         let account = Account::from_hex("Alice", &codec::hex::encode(&nt_hash("correct horse")))
-            .expect("hex");
+            .expect("the hash should be hexadecimal");
         let verifier = Verifier::new(vec![account.in_domain("corp")]).with_clock(|| NOW);
         verifier.issued(CHALLENGE);
         verifier
@@ -406,7 +407,8 @@ mod tests {
     fn a_proven_response_is_held_to_the_service_the_node_is() {
         // MS-NLMP 3.2.5.1.2 and ADR-0054: the target name is the client's own
         // word for which server it meant, and the proof covers it.
-        let here = ServicePrincipalName::parse("HTTP/xmip.example").expect("a name");
+        let here = ServicePrincipalName::parse("HTTP/xmip.example")
+            .expect("the service principal name should parse");
         let made = |target: Option<&str>, untrusted: bool| {
             let blob = blob(NOW.unsigned_abs(), target, untrusted, true);
             minted_over("alice", "CORP", "correct horse", CHALLENGE, &blob)
@@ -416,14 +418,14 @@ mod tests {
         let verified = verifier()
             .expecting_target(here.clone())
             .verify(&presented("alice", &ours))
-            .expect("the same service, spelled another way");
+            .expect("the same service, spelled another way, should be taken");
         assert_eq!(verified, Verified::Proven);
 
         let relayed = made(Some("HTTP/other.example"), false);
         let failure = verifier()
             .expecting_target(here.clone())
             .verify(&presented("alice", &relayed))
-            .expect_err("another server's");
+            .expect_err("a response made for another server should be refused");
         assert!(failure.message.contains("HTTP/other.example"), "{failure}");
         assert!(failure.message.contains("HTTP/xmip.example"), "{failure}");
 
@@ -431,14 +433,14 @@ mod tests {
         let failure = verifier()
             .expecting_target(here.clone())
             .verify(&presented("alice", &untrusted))
-            .expect_err("untrusted");
+            .expect_err("an untrusted target should be refused");
         assert!(failure.message.contains("untrusted source"), "{failure}");
 
         let silent = made(None, false);
         let failure = verifier()
             .expecting_target(here)
             .verify(&presented("alice", &silent))
-            .expect_err("no target");
+            .expect_err("a response naming no target should be refused");
         assert!(failure.message.contains("names no target"), "{failure}");
         assert!(verifier().verify(&presented("alice", &silent)).is_ok());
     }
@@ -450,7 +452,7 @@ mod tests {
 
         let failure = verifier()
             .verify(&presented("alice", &stale))
-            .expect_err("stale");
+            .expect_err("a stale response should be refused");
         assert!(failure.message.contains("133200 seconds"), "{failure}");
 
         let kept = verifier().with_lifetime(48 * 60 * 60);
@@ -459,6 +461,12 @@ mod tests {
 
     fn presented(user: &str, message: &str) -> Presented {
         Presented::passed(mechanism::ntlm(), user).with_proof(evidence::NTLM_AUTHENTICATE, message)
+    }
+
+    /// The channel a node serves on behind a certificate of this hash.
+    fn served(certificate_hash: &[u8]) -> ChannelBindings {
+        ChannelBindings::tls_server_end_point(certificate_hash)
+            .expect("a certificate's hash should fit the structure")
     }
 
     /// The three messages of one exchange, as a Windows client makes them:
@@ -517,15 +525,17 @@ mod tests {
 
     #[test]
     fn an_exchange_whose_mic_and_channel_hold_is_proven_and_a_changed_message_is_not() {
-        let channel = ChannelBindings::tls_server_end_point(&[0xAB; 32]);
+        let channel = served(&[0xAB; 32]);
         let strict = || {
             verifier()
-                .bound_to_channel(ChannelBindings::tls_server_end_point(&[0xAB; 32]))
+                .bound_to_channel(served(&[0xAB; 32]))
                 .requiring_integrity()
         };
 
         let spoken = Spoken::over(Some(channel.hash()));
-        let verified = strict().verify(&spoken.presented()).expect("it all holds");
+        let verified = strict()
+            .verify(&spoken.presented())
+            .expect("the MIC and the channel should hold");
         assert_eq!(verified, Verified::Proven);
 
         // Someone in the middle cleared a flag in the first message.
@@ -533,26 +543,32 @@ mod tests {
         downgraded.negotiate[12] ^= 0x10;
         let failure = strict()
             .verify(&downgraded.presented())
-            .expect_err("changed");
+            .expect_err("a changed NEGOTIATE should be refused");
         assert!(failure.message.contains("MIC does not verify"), "{failure}");
 
         let mut another = Spoken::over(Some(channel.hash()));
         another.challenge[24] ^= 0xFF;
-        let failure = strict().verify(&another.presented()).expect_err("another");
+        let failure = strict()
+            .verify(&another.presented())
+            .expect_err("another CHALLENGE should be refused");
         assert!(failure.message.contains("not the one"), "{failure}");
     }
 
     #[test]
     fn a_response_bound_to_another_channel_or_to_none_is_refused_where_the_node_is_bound() {
-        let bound = || verifier().bound_to_channel(ChannelBindings::tls_server_end_point(&[1; 32]));
-        let elsewhere = ChannelBindings::tls_server_end_point(&[2; 32]);
+        let bound = || verifier().bound_to_channel(served(&[1; 32]));
+        let elsewhere = served(&[2; 32]);
 
         let relayed = Spoken::over(Some(elsewhere.hash()));
-        let failure = bound().verify(&relayed.presented()).expect_err("relayed");
+        let failure = bound()
+            .verify(&relayed.presented())
+            .expect_err("a response bound to another channel should be refused");
         assert!(failure.message.contains("another channel"), "{failure}");
 
         let unbound = Spoken::over(None);
-        let failure = bound().verify(&unbound.presented()).expect_err("unbound");
+        let failure = bound()
+            .verify(&unbound.presented())
+            .expect_err("an unbound response should be refused");
         assert!(failure.message.contains("bound to none"), "{failure}");
         assert!(verifier().verify(&unbound.presented()).is_ok());
     }
@@ -566,14 +582,14 @@ mod tests {
         let failure = verifier()
             .requiring_integrity()
             .verify(&alone)
-            .expect_err("unchecked");
+            .expect_err("a MIC that cannot be checked should be refused");
         assert!(failure.message.contains("ntlm.negotiate"), "{failure}");
 
         let silent = minted("alice", "CORP", "correct horse", CHALLENGE);
         let failure = verifier()
             .requiring_integrity()
             .verify(&presented("alice", &silent))
-            .expect_err("no MIC");
+            .expect_err("a response without a MIC should be refused");
         assert!(failure.message.contains("carries none"), "{failure}");
     }
 
@@ -582,10 +598,12 @@ mod tests {
         let gate = verifier();
         let message = minted("alice", "CORP", "correct horse", CHALLENGE);
 
-        let verified = gate.verify(&presented("alice", &message)).expect("proven");
+        let verified = gate
+            .verify(&presented("alice", &message))
+            .expect("the response should be proven");
         let replayed = gate
             .verify(&presented("alice", &message))
-            .expect_err("spent");
+            .expect_err("a spent challenge should be refused");
 
         assert_eq!(verified, Verified::Proven);
         assert!(replayed.message.contains("no server challenge outstanding"));
@@ -601,7 +619,7 @@ mod tests {
 
         let refused = verifier()
             .verify(&presented("alice", &message))
-            .expect_err("refused");
+            .expect_err("the response should be refused");
 
         assert!(refused.message.contains("client challenge"), "{refused}");
     }
@@ -614,7 +632,7 @@ mod tests {
 
         let failure = verifier
             .verify(&presented("alice", &wrong))
-            .expect_err("refused");
+            .expect_err("the response should be refused");
 
         assert!(failure.message.contains("does not prove"));
         assert!(verifier.verify(&presented("alice", &right)).is_ok());
@@ -626,7 +644,7 @@ mod tests {
 
         let failure = verifier()
             .verify(&presented("alice", &message))
-            .expect_err("refused");
+            .expect_err("the response should be refused");
 
         assert!(failure.message.contains("does not prove"));
     }
@@ -637,7 +655,7 @@ mod tests {
 
         let failure = verifier()
             .verify(&presented("mallory", &message))
-            .expect_err("refused");
+            .expect_err("the response should be refused");
 
         assert!(failure.message.contains("no NT hash for 'mallory'"));
     }
@@ -648,7 +666,7 @@ mod tests {
 
         let failure = verifier()
             .verify(&presented("bob", &message))
-            .expect_err("refused");
+            .expect_err("the response should be refused");
 
         assert!(failure.message.contains("not the claimed value"));
     }
@@ -658,14 +676,21 @@ mod tests {
         for claim in ["alice@corp", "CORP\\Alice"] {
             let gate = verifier();
             let message = minted("alice", "CORP", "correct horse", CHALLENGE);
-            let verified = gate.verify(&presented(claim, &message)).expect("proven");
+            let verified = gate
+                .verify(&presented(claim, &message))
+                .expect("the response should be proven");
             assert_eq!(verified, Verified::Proven, "{claim}");
         }
         // The first gate's claim: the user as the value, the name as evidence.
         let message = minted("alice", "CORP", "correct horse", CHALLENGE);
         let filed =
             presented("alice", &message).with_evidence(evidence::PRINCIPAL_USER, "alice@corp");
-        assert_eq!(verifier().verify(&filed).expect("proven"), Verified::Proven);
+        assert_eq!(
+            verifier()
+                .verify(&filed)
+                .expect("the response should be proven"),
+            Verified::Proven
+        );
     }
 
     #[test]
@@ -676,7 +701,9 @@ mod tests {
             presented("alice", &message).with_evidence(evidence::PRINCIPAL_USER, "bob@corp");
 
         for (claim, other) in [(elsewhere, "'alice@other'"), (filed, "'bob@corp'")] {
-            let failure = verifier().verify(&claim).expect_err("refused");
+            let failure = verifier()
+                .verify(&claim)
+                .expect_err("the response should be refused");
             assert!(
                 failure.message.contains("'alice@corp'") && failure.message.contains(other),
                 "{}",
@@ -689,7 +716,9 @@ mod tests {
     fn a_missing_proof_is_refused_by_name() {
         let bare = Presented::passed(mechanism::ntlm(), "alice");
 
-        let missing = verifier().verify(&bare).expect_err("refused");
+        let missing = verifier()
+            .verify(&bare)
+            .expect_err("the response should be refused");
 
         assert!(missing.message.contains("ntlm.authenticate"));
     }
@@ -697,8 +726,7 @@ mod tests {
     #[test]
     fn an_nt_hash_that_is_not_hexadecimal_is_refused() {
         let failure = Account::from_hex("alice", "not-a-hash")
-            .err()
-            .expect("refused");
+            .expect_err("an NT hash that is not hexadecimal should be refused");
 
         assert!(failure.message.contains("thirty-two"));
     }

@@ -3,8 +3,9 @@
 //!
 //! **The MIC** ([MS-NLMP] 3.1.5.1.2, 3.2.5.1.2). A client that sets 0x2 in
 //! its `MsvAvFlags` says its AUTHENTICATE message carries one, sixteen bytes
-//! at offset 72 (`xmip-core-library-ntlm` knows where): HMAC-MD5 under the exported session key over the NEGOTIATE,
-//! the CHALLENGE and the AUTHENTICATE message as sent, the MIC's own bytes
+//! at offset 72 (`xmip-core-library-ntlm` knows where): HMAC-MD5 under the
+//! exported session key over the NEGOTIATE, the CHALLENGE and the
+//! AUTHENTICATE message as sent, the MIC's own bytes
 //! zero. It is what stops someone in the middle rewriting the flags the two
 //! ends negotiated. The session key is derived as 3.3.2 and 3.4.5.1 say: the
 //! session base key is HMAC-MD5 under the response key over the `NTProofStr`;
@@ -32,6 +33,7 @@ use ntlm::flags::NEGOTIATE_KEY_EXCH;
 use ntlm::response::{mic, session_base_key};
 use ntlm::{Authenticate, Challenge, ClientChallenge};
 use rc4::{KeyInit, Rc4, StreamCipher};
+use std::fmt;
 
 /// The hash of a channel, as a client writes it into its response.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -42,23 +44,33 @@ impl ChannelBindings {
     /// hash of the node's certificate: SHA-256 of its DER where the
     /// certificate is signed with MD5 or SHA-1, the signature's own hash
     /// otherwise. The host hashes; this crate reads no certificate.
-    #[must_use]
-    pub fn tls_server_end_point(certificate_hash: &[u8]) -> Self {
-        let mut data = b"tls-server-end-point:".to_vec();
-        data.extend_from_slice(certificate_hash);
-        Self::of_application_data(&data)
+    ///
+    /// # Errors
+    ///
+    /// Where the hash is longer than the structure's four-byte length can
+    /// say.
+    pub fn tls_server_end_point(certificate_hash: &[u8]) -> Result<Self, AuthenticateError> {
+        Self::of_application_data(&[b"tls-server-end-point:".as_slice(), certificate_hash].concat())
     }
 
     /// Any channel, by its application data: four zero words for the two
     /// empty addresses, the data's length, the data, and MD5 over it all.
-    #[must_use]
-    pub fn of_application_data(data: &[u8]) -> Self {
-        let length = u32::try_from(data.len()).unwrap_or(u32::MAX);
+    ///
+    /// # Errors
+    ///
+    /// Where the data is longer than the structure's four-byte length can
+    /// say: a channel the client could not be bound to.
+    pub fn of_application_data(data: &[u8]) -> Result<Self, AuthenticateError> {
+        let length = u32::try_from(data.len()).map_err(|_| {
+            AuthenticateError::new(
+                "a channel's application data is longer than its four-byte length can say",
+            )
+        })?;
         let mut hash = Md5::new();
         hash.update([0u8; 16]);
         hash.update(length.to_le_bytes());
         hash.update(data);
-        Self(hash.finalize().into())
+        Ok(Self(hash.finalize().into()))
     }
 
     /// The sixteen bytes a client bound to this channel writes.
@@ -91,6 +103,21 @@ pub struct Exchange<'a> {
     pub response_key: &'a [u8; 16],
     /// The server challenge the response proved under.
     pub server_challenge: [u8; 8],
+}
+
+/// Who the exchange is for, how long its messages are and the server
+/// challenge: never the response key, nor the response it would open.
+impl fmt::Debug for Exchange<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Exchange")
+            .field("negotiate", &self.negotiate.map(<[u8]>::len))
+            .field("challenge", &self.challenge.map(<[u8]>::len))
+            .field("authenticate", &self.authenticate.len())
+            .field("user", &self.read.user)
+            .field("domain", &self.read.domain)
+            .field("server_challenge", &self.server_challenge)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Binding {
@@ -204,7 +231,7 @@ fn verify_mic(
 pub(crate) fn rc4(key: &[u8; 16], data: &[u8]) -> Vec<u8> {
     let mut out = data.to_vec();
     Rc4::new_from_slice(key)
-        .expect("RC4 takes a sixteen-byte key")
+        .expect("a sixteen-byte key should key RC4")
         .apply_keystream(&mut out);
     out
 }
@@ -222,7 +249,8 @@ pub(crate) mod tests {
         challenge: &[u8],
         authenticate: &mut [u8],
     ) {
-        let sealed = mic(key, negotiate, challenge, authenticate).expect("long enough");
+        let sealed = mic(key, negotiate, challenge, authenticate)
+            .expect("the AUTHENTICATE should be long enough to carry a MIC");
         authenticate[MIC_OFFSET..MIC_OFFSET + MIC_LENGTH].copy_from_slice(&sealed);
     }
 
@@ -274,25 +302,30 @@ pub(crate) mod tests {
         };
 
         assert_eq!(
-            session_key(&response_key, &proof, &read).expect("a key"),
+            session_key(&response_key, &proof, &read).expect("the session key should derive"),
             base
         );
 
         read.flags = NEGOTIATE_KEY_EXCH;
         read.session_key = encrypted;
         assert_eq!(
-            session_key(&response_key, &proof, &read).expect("a key"),
+            session_key(&response_key, &proof, &read).expect("the session key should derive"),
             [0x55; 16]
         );
 
         read.session_key.truncate(8);
-        let failure = session_key(&response_key, &proof, &read).expect_err("short");
+        let failure = session_key(&response_key, &proof, &read)
+            .expect_err("an encrypted key of eight bytes should be refused");
         assert!(failure.message.contains("sixteen bytes"), "{failure}");
     }
 
     #[test]
     fn a_channel_is_the_md5_of_empty_addresses_and_the_application_data() {
-        let bound = ChannelBindings::tls_server_end_point(&[0xAB; 32]);
+        let channel = |hash: &[u8]| {
+            ChannelBindings::tls_server_end_point(hash)
+                .expect("a certificate's hash should fit the structure")
+        };
+        let bound = channel(&[0xAB; 32]);
         let mut structure = vec![0u8; 16];
         structure.extend_from_slice(&53u32.to_le_bytes());
         structure.extend_from_slice(b"tls-server-end-point:");
@@ -302,7 +335,7 @@ pub(crate) mod tests {
         assert_eq!(bound.hash(), expected);
         assert_ne!(
             bound,
-            ChannelBindings::tls_server_end_point(&[0xAC; 32]),
+            channel(&[0xAC; 32]),
             "another certificate is another channel"
         );
     }
