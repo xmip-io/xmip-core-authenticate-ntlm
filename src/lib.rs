@@ -1,4 +1,13 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    warn(
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        reason = "reads the NTLM messages a Party sent: a length or offset that does not fit \
+                  is refused, never a panic; the tests index what they wrote themselves"
+    )
+)]
 
 //! Authenticate by ntlm, both sides: a password Xmip holds, presented as the
 //! `NTLMv2` response to a server's challenge, and a presented response,
@@ -73,7 +82,7 @@ use authenticate::{AuthenticateError, Authenticator};
 use context::Verified;
 use context::property;
 use identify::Presented;
-use identify::evidence::{self, NTLM_AUTHENTICATE};
+use identify::evidence::NTLM_AUTHENTICATE;
 use identify::{ServicePrincipalName, UserPrincipalName};
 use ntlm::response::{self, response_key};
 use ntlm::{Authenticate, ClientChallenge};
@@ -211,7 +220,9 @@ impl Verifier {
         let found = outstanding.iter().position(|challenge| {
             codec::constant_time::equal(&response::proof(key, challenge, blob), proof)
         });
-        found.map(|at| outstanding.remove(at))
+        let spent = found.map(|at| outstanding.remove(at));
+        drop(outstanding);
+        spent
     }
 }
 
@@ -257,13 +268,12 @@ impl Authenticator for Verifier {
     }
 
     fn verify(&self, presented: &Presented) -> Result<Verified, AuthenticateError> {
-        let encoded = presented
-            .proof(evidence::NTLM_AUTHENTICATE)
-            .ok_or_else(|| {
-                AuthenticateError::new(format!("no {NTLM_AUTHENTICATE} proof was presented"))
-            })?;
-        let bytes = codec::base64::decode(encoded.trim())
-            .map_err(|_| AuthenticateError::new("the NTLM message is not base64"))?;
+        let encoded = presented.proof(NTLM_AUTHENTICATE).ok_or_else(|| {
+            AuthenticateError::new(format!("no {NTLM_AUTHENTICATE} proof was presented"))
+        })?;
+        let bytes = codec::base64::decode(encoded.trim()).map_err(|cause| {
+            AuthenticateError::new(format!("the NTLM message is not base64: {cause}"))
+        })?;
         let read = Authenticate::parse(&bytes)?;
         let (proof, blob) = read.ntlmv2()?;
 
@@ -322,8 +332,9 @@ fn decoded(presented: &Presented, name: &str) -> Result<Option<Vec<u8>>, Authent
     presented
         .proof(name)
         .map(|encoded| {
-            codec::base64::decode(encoded.trim())
-                .map_err(|_| AuthenticateError::new(format!("the {name} proof is not base64")))
+            codec::base64::decode(encoded.trim()).map_err(|cause| {
+                AuthenticateError::new(format!("the {name} proof is not base64: {cause}"))
+            })
         })
         .transpose()
 }
@@ -332,9 +343,11 @@ fn decoded(presented: &Presented, name: &str) -> Result<Option<Vec<u8>>, Authent
 mod tests {
     use super::*;
     use crate::binding::tests::{encrypted, sealed};
+    use identify::evidence;
     use ntlm::flags::{NEGOTIATE_KEY_EXCH, NEGOTIATE_UNICODE};
     use ntlm::response::{nt_hash, nt_response, session_base_key};
     use ntlm::{Challenge, Negotiate};
+    use std::assert_matches;
 
     const CHALLENGE: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
     const NOW: i64 = 1_800_000_000;
@@ -442,7 +455,10 @@ mod tests {
             .verify(&presented("alice", &silent))
             .expect_err("a response naming no target should be refused");
         assert!(failure.message.contains("names no target"), "{failure}");
-        assert!(verifier().verify(&presented("alice", &silent)).is_ok());
+        assert_matches!(
+            verifier().verify(&presented("alice", &silent)),
+            Ok(Verified::Proven)
+        );
     }
 
     #[test]
@@ -456,11 +472,14 @@ mod tests {
         assert!(failure.message.contains("133200 seconds"), "{failure}");
 
         let kept = verifier().with_lifetime(48 * 60 * 60);
-        assert!(kept.verify(&presented("alice", &stale)).is_ok());
+        assert_matches!(
+            kept.verify(&presented("alice", &stale)),
+            Ok(Verified::Proven)
+        );
     }
 
     fn presented(user: &str, message: &str) -> Presented {
-        Presented::passed(mechanism::ntlm(), user).with_proof(evidence::NTLM_AUTHENTICATE, message)
+        Presented::passed(mechanism::ntlm(), user).with_proof(NTLM_AUTHENTICATE, message)
     }
 
     /// The channel a node serves on behind a certificate of this hash.
@@ -570,7 +589,10 @@ mod tests {
             .verify(&unbound.presented())
             .expect_err("an unbound response should be refused");
         assert!(failure.message.contains("bound to none"), "{failure}");
-        assert!(verifier().verify(&unbound.presented()).is_ok());
+        assert_matches!(
+            verifier().verify(&unbound.presented()),
+            Ok(Verified::Proven)
+        );
     }
 
     #[test]
@@ -578,7 +600,7 @@ mod tests {
         let spoken = Spoken::over(None);
         let alone = presented("alice", &codec::base64::encode(&spoken.authenticate));
 
-        assert!(verifier().verify(&alone).is_ok());
+        assert_matches!(verifier().verify(&alone), Ok(Verified::Proven));
         let failure = verifier()
             .requiring_integrity()
             .verify(&alone)
@@ -635,7 +657,10 @@ mod tests {
             .expect_err("the response should be refused");
 
         assert!(failure.message.contains("does not prove"));
-        assert!(verifier.verify(&presented("alice", &right)).is_ok());
+        assert_matches!(
+            verifier.verify(&presented("alice", &right)),
+            Ok(Verified::Proven)
+        );
     }
 
     #[test]

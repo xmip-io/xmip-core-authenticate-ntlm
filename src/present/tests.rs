@@ -8,6 +8,7 @@ use authenticate::present::Presenters;
 use context::{Verified, property};
 use identify::Presented;
 use identify::evidence::NTLM_AUTHENTICATE;
+use std::assert_matches;
 use xcore::{Secret, SecretName};
 
 /// MS-NLMP 4.2.4's server challenge.
@@ -95,10 +96,10 @@ fn logged_on(
             .step(challenge)
             .expect("the CHALLENGE should be answered"),
     );
-    assert!(matches!(
+    assert_matches!(
         logon.step(b"after").expect("the exchange should be done"),
         Step::Done
-    ));
+    );
     (negotiate, authenticate)
 }
 
@@ -216,7 +217,7 @@ fn a_logon_at_the_servers_time_carries_a_mic_the_gate_verifies_and_a_change_brea
             .expect("the logon should be proven with its MIC verified");
         assert_eq!(verified, Verified::Proven);
 
-        let mut changed = negotiate.clone();
+        let mut changed = negotiate;
         changed[12] ^= 0x01;
         let failure = gate()
             .verify(&presented(&changed, &offered, &authenticate))

@@ -61,11 +61,12 @@ impl ChannelBindings {
     /// Where the data is longer than the structure's four-byte length can
     /// say: a channel the client could not be bound to.
     pub fn of_application_data(data: &[u8]) -> Result<Self, AuthenticateError> {
-        let length = u32::try_from(data.len()).map_err(|_| {
-            AuthenticateError::new(
+        // The conversion's own error says no more than these words do.
+        let Ok(length) = u32::try_from(data.len()) else {
+            return Err(AuthenticateError::new(
                 "a channel's application data is longer than its four-byte length can say",
-            )
-        })?;
+            ));
+        };
         let mut hash = Md5::new();
         hash.update([0u8; 16]);
         hash.update(length.to_le_bytes());
@@ -195,11 +196,14 @@ pub(crate) fn session_key(
         return Ok(base);
     }
 
-    <[u8; 16]>::try_from(rc4(&base, &read.session_key)).map_err(|_| {
-        AuthenticateError::new(
+    // What the conversion hands back on failure is the opened key itself,
+    // which no refusal carries.
+    let Ok(exported) = <[u8; 16]>::try_from(rc4(&base, &read.session_key)) else {
+        return Err(AuthenticateError::new(
             "key exchange was negotiated and the EncryptedRandomSessionKey is not sixteen bytes",
-        )
-    })
+        ));
+    };
+    Ok(exported)
 }
 
 /// The MIC over the three messages, compared in constant time.
@@ -228,6 +232,14 @@ fn verify_mic(
 /// of session key under the sixteen-byte key exchange key, as the
 /// presenter sends it, and opening them, as the gate reads it. `RustCrypto`'s
 /// `rc4`; not a cipher this estate protects anything with.
+///
+/// # Panics
+///
+/// Never: RC4 takes a key of one to 256 bytes, and this one is sixteen.
+#[expect(
+    clippy::expect_used,
+    reason = "the key is a sixteen-byte array, a length RC4 always takes"
+)]
 pub(crate) fn rc4(key: &[u8; 16], data: &[u8]) -> Vec<u8> {
     let mut out = data.to_vec();
     Rc4::new_from_slice(key)

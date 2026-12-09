@@ -239,12 +239,13 @@ impl LoggingOn {
         }
         .to_bytes();
         if made.integrity {
-            let Some(sealed) = mic(&exported, negotiate, challenge, &authenticate) else {
-                return Err(AuthenticateError::new(
-                    "the AUTHENTICATE message is too short to carry a MIC",
-                ));
-            };
-            authenticate[MIC_OFFSET..MIC_OFFSET + MIC_LENGTH].copy_from_slice(&sealed);
+            let short =
+                || AuthenticateError::new("the AUTHENTICATE message is too short to carry a MIC");
+            let sealed = mic(&exported, negotiate, challenge, &authenticate).ok_or_else(short)?;
+            authenticate
+                .get_mut(MIC_OFFSET..MIC_OFFSET + MIC_LENGTH)
+                .ok_or_else(short)?
+                .copy_from_slice(&sealed);
         }
         Ok(authenticate)
     }
