@@ -11,7 +11,7 @@
 //! the `NTLMv2` response (3.3.2), computed as the gate computes it again,
 //! once, in `xmip-core-library-ntlm` (`ntlm::response`): the response key
 //! from the password, the user and the domain the identity's value names —
-//! `PARTNER\orders`, or a user alone, a user principal name among them, in
+//! `PARTYX\orders`, or a user alone, a user principal name among them, in
 //! no domain — and the client's blob over the server's target information,
 //! made at the server's time where it says one and otherwise at the time
 //! the node's Clock reads, handed in as the presenter is built (ADR-0068,
@@ -40,6 +40,7 @@ use ntlm::response::{
     lm_response, mic, nt_hash, nt_response, proof, response_key, session_base_key,
 };
 use ntlm::{Authenticate, Challenge, ClientChallenge, MIC_LENGTH, MIC_OFFSET, Negotiate};
+use std::fmt;
 use std::sync::Arc;
 use xcore::{Clock, Mechanism, SecretKind};
 
@@ -77,6 +78,14 @@ pub struct NtlmPresenter {
     /// What a logon is made at where the server says no time: the node's.
     clock: Arc<dyn Clock>,
     drawn: Drawn,
+}
+
+/// The clock is a trait object that need not print, and what it draws is
+/// only where it draws from: neither is shown.
+impl fmt::Debug for NtlmPresenter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NtlmPresenter").finish_non_exhaustive()
+    }
 }
 
 impl NtlmPresenter {
@@ -230,12 +239,13 @@ impl LoggingOn {
         }
         .to_bytes();
         if made.integrity {
-            let Some(sealed) = mic(&exported, negotiate, challenge, &authenticate) else {
-                return Err(AuthenticateError::new(
-                    "the AUTHENTICATE message is too short to carry a MIC",
-                ));
-            };
-            authenticate[MIC_OFFSET..MIC_OFFSET + MIC_LENGTH].copy_from_slice(&sealed);
+            let short =
+                || AuthenticateError::new("the AUTHENTICATE message is too short to carry a MIC");
+            let sealed = mic(&exported, negotiate, challenge, &authenticate).ok_or_else(short)?;
+            authenticate
+                .get_mut(MIC_OFFSET..MIC_OFFSET + MIC_LENGTH)
+                .ok_or_else(short)?
+                .copy_from_slice(&sealed);
         }
         Ok(authenticate)
     }

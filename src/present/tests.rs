@@ -8,6 +8,7 @@ use authenticate::present::Presenters;
 use context::{Verified, property};
 use identify::Presented;
 use identify::evidence::NTLM_AUTHENTICATE;
+use std::assert_matches;
 use xcore::{Secret, SecretName};
 
 /// MS-NLMP 4.2.4's server challenge.
@@ -21,8 +22,9 @@ const OFFERED: u32 = 0xE28A_8233;
 const SECONDS: i64 = 1_800_000_000;
 
 fn password(value: &str) -> Secret {
-    let name = SecretName::new("party-x.smb").expect("a name");
-    Secret::new(name, SecretKind::Password, value.as_bytes().to_vec()).expect("a secret")
+    let name = SecretName::new("party-x.smb").expect("the secret's name should be valid");
+    Secret::new(name, SecretKind::Password, value.as_bytes().to_vec())
+        .expect("the secret should be made")
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -33,7 +35,7 @@ fn hex(bytes: &[u8]) -> String {
 fn sent(step: Step) -> Vec<u8> {
     match step {
         Step::Send(said) => said.bytes().to_vec(),
-        Step::Done => panic!("something to send"),
+        Step::Done => panic!("the step should send something"),
     }
 }
 
@@ -48,7 +50,12 @@ fn target_info(time: Option<u64>) -> Vec<u8> {
     }
     for (id, name) in [(0x02_u8, "Domain"), (0x01, "Server")] {
         let name = codec::utf16::encode(name);
-        pairs.extend([id, 0x00, u8::try_from(name.len()).expect("short"), 0x00]);
+        pairs.extend([
+            id,
+            0x00,
+            u8::try_from(name.len()).expect("a NetBIOS name should be shorter than 256 bytes"),
+            0x00,
+        ]);
         pairs.extend(name);
     }
     pairs.extend([0, 0, 0, 0]);
@@ -82,10 +89,17 @@ fn logged_on(
 ) -> (Vec<u8>, Vec<u8>) {
     let mut logon = presenter
         .present(Identity::new(value, secret), TOKEN, &Channel::clear())
-        .expect("presented");
-    let negotiate = sent(logon.step(&[]).expect("negotiate"));
-    let authenticate = sent(logon.step(challenge).expect("authenticate"));
-    assert!(matches!(logon.step(b"after").expect("done"), Step::Done));
+        .expect("the password should be presented");
+    let negotiate = sent(logon.step(&[]).expect("the NEGOTIATE should go"));
+    let authenticate = sent(
+        logon
+            .step(challenge)
+            .expect("the CHALLENGE should be answered"),
+    );
+    assert_matches!(
+        logon.step(b"after").expect("the exchange should be done"),
+        Step::Done
+    );
     (negotiate, authenticate)
 }
 
@@ -118,7 +132,7 @@ fn worked() -> NtlmPresenter {
 fn gate() -> Verifier {
     let hash = codec::hex::encode(&nt_hash("Password"));
     let account = Account::from_hex("User", &hash)
-        .expect("hex")
+        .expect("the hash should be hexadecimal")
         .in_domain("Domain");
     let gate = Verifier::new(vec![account])
         .with_clock(|| SECONDS)
@@ -142,8 +156,13 @@ fn a_logon_is_ms_nlmp_4_2_4s_worked_example() {
     let (negotiate, authenticate) =
         logged_on(&worked(), "Domain\\User", &password("Password"), &offered);
 
-    assert_eq!(Negotiate::parse(&negotiate).expect("read").flags, ASKED);
-    let read = Authenticate::parse(&authenticate).expect("read");
+    assert_eq!(
+        Negotiate::parse(&negotiate)
+            .expect("the message should read back")
+            .flags,
+        ASKED
+    );
+    let read = Authenticate::parse(&authenticate).expect("the message should read back");
     assert_eq!(
         (
             read.user.as_str(),
@@ -158,7 +177,7 @@ fn a_logon_is_ms_nlmp_4_2_4s_worked_example() {
         hex(&read.lm_response),
         "86c35097ac9cec102554764a57cccc19aaaaaaaaaaaaaaaa"
     );
-    let (proven, blob) = read.ntlmv2().expect("NTLMv2");
+    let (proven, blob) = read.ntlmv2().expect("the response should be NTLMv2");
     assert_eq!(hex(proven), "68cd0ab851e51c96aabc927bebef6a1c");
     let mut temp = vec![1, 1, 0, 0, 0, 0, 0, 0];
     temp.extend([0; 8]);
@@ -186,7 +205,7 @@ fn a_logon_at_the_servers_time_carries_a_mic_the_gate_verifies_and_a_change_brea
         let offered = challenge(flags, Some(server_time()));
         let (negotiate, authenticate) =
             logged_on(&presenter, "Domain\\User", &password("Password"), &offered);
-        let read = Authenticate::parse(&authenticate).expect("read");
+        let read = Authenticate::parse(&authenticate).expect("the message should read back");
         assert_eq!(
             read.lm_response, [0; 24],
             "Z(24) where the server says its time"
@@ -195,14 +214,14 @@ fn a_logon_at_the_servers_time_carries_a_mic_the_gate_verifies_and_a_change_brea
 
         let verified = gate()
             .verify(&presented(&negotiate, &offered, &authenticate))
-            .expect("proven, its MIC verified");
+            .expect("the logon should be proven with its MIC verified");
         assert_eq!(verified, Verified::Proven);
 
-        let mut changed = negotiate.clone();
+        let mut changed = negotiate;
         changed[12] ^= 0x01;
         let failure = gate()
             .verify(&presented(&changed, &offered, &authenticate))
-            .expect_err("changed on its way");
+            .expect_err("a NEGOTIATE changed on its way should be refused");
         assert!(failure.message.contains("MIC does not verify"), "{failure}");
     }
 }
@@ -219,7 +238,7 @@ fn a_logon_with_another_password_does_not_prove_and_says_no_password() {
 
     let failure = gate()
         .verify(&presented(&negotiate, &offered, &authenticate))
-        .expect_err("another password");
+        .expect_err("another password should be refused");
     assert!(failure.message.contains("does not prove"), "{failure}");
     let said = codec::utf16::encode("correct-horse");
     for message in [&negotiate, &authenticate] {
@@ -237,17 +256,17 @@ fn where_the_server_says_no_time_a_logon_is_made_at_the_nodes_clock() {
         &offered,
     );
 
-    let read = Authenticate::parse(&authenticate).expect("read");
-    let (_, blob) = read.ntlmv2().expect("NTLMv2");
+    let read = Authenticate::parse(&authenticate).expect("the message should read back");
+    let (_, blob) = read.ntlmv2().expect("the response should be NTLMv2");
     assert_eq!(blob[8..16], server_time().to_le_bytes());
 }
 
 #[test]
 fn a_user_alone_or_a_user_principal_name_logs_on_in_no_domain() {
-    for value in ["orders", "orders@partner.example"] {
+    for value in ["orders", "orders@party-x.example"] {
         let offered = challenge(OFFERED, None);
         let (_, authenticate) = logged_on(&worked(), value, &password("Password"), &offered);
-        let read = Authenticate::parse(&authenticate).expect("read");
+        let read = Authenticate::parse(&authenticate).expect("the message should read back");
         assert_eq!((read.user.as_str(), read.domain.as_str()), (value, ""));
     }
 }
@@ -260,7 +279,7 @@ fn another_form_a_key_no_user_and_no_challenge_are_refused_never_saying_the_secr
         presenter
             .present(Identity::new(value, secret), form, &Channel::clear())
             .err()
-            .expect("refused")
+            .expect("the presentation should be refused")
     };
 
     let other_form = present("Domain\\User", &secret, Form::new(Frame::Login, ""));
@@ -272,8 +291,9 @@ fn another_form_a_key_no_user_and_no_challenge_are_refused_never_saying_the_secr
     );
 
     let pem = b"-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n";
-    let name = SecretName::new("party-x.key").expect("a name");
-    let key = Secret::new(name, SecretKind::Key, pem.to_vec()).expect("a key");
+    let name = SecretName::new("party-x.key").expect("the secret's name should be valid");
+    let key =
+        Secret::new(name, SecretKind::Key, pem.to_vec()).expect("the key secret should be made");
     let keyed = present("Domain\\User", &key, TOKEN);
     assert!(keyed.message.contains("'party-x.key' is a key"), "{keyed}");
 
@@ -289,9 +309,11 @@ fn another_form_a_key_no_user_and_no_challenge_are_refused_never_saying_the_secr
 
     let mut presentation = presenter
         .present(Identity::new("User", &secret), TOKEN, &Channel::clear())
-        .expect("presented");
-    sent(presentation.step(&[]).expect("negotiate"));
-    let garbled = presentation.step(b"not a challenge").expect_err("garbled");
+        .expect("the password should be presented");
+    sent(presentation.step(&[]).expect("the NEGOTIATE should go"));
+    let garbled = presentation
+        .step(b"not a challenge")
+        .expect_err("a garbled CHALLENGE should be refused");
     assert!(garbled.message.contains("NTLMSSP signature"), "{garbled}");
 }
 
